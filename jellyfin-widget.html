@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recently added · Jellyfin</title>
+<style>
+:root{--bg:#0f1220;--card:#181c2f;--ink:#eef0fa;--muted:#9aa0bd;--line:#2a2f4d;--accent:#aa5cc3;--accent2:#00a4dc;font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+@media (prefers-color-scheme:light){:root{--bg:#f4f5fa;--card:#fff;--ink:#151833;--muted:#5b6080;--line:#dde0ec}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink)}
+.w{max-width:1100px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+h1{font-size:18px;margin:0;display:flex;align-items:center;gap:8px}
+h1 .dot{width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2))}
+.tabs{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+button,input{font:inherit;color:inherit}
+.tabs button,.ghost{background:transparent;border:1px solid var(--line);border-radius:999px;padding:4px 12px;cursor:pointer;color:var(--muted)}
+.tabs button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.ghost:hover,.tabs button:hover{color:var(--ink)}
+.row{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:14px}
+.it{text-decoration:none;color:inherit;display:flex;flex-direction:column;gap:6px}
+.pic{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden;background:var(--card);border:1px solid var(--line)}
+.it.sq .pic{aspect-ratio:1}.it.wide .pic{aspect-ratio:16/9}
+.pic img{width:100%;height:100%;object-fit:cover;display:block}
+.pic .ph{position:absolute;inset:0;display:grid;place-items:center;padding:8px;text-align:center;color:var(--muted);font-size:13px}
+.badge{position:absolute;top:6px;right:6px;background:var(--accent);color:#fff;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:600}
+.it:hover .pic{outline:2px solid var(--accent2);outline-offset:2px}
+.t{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s{color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.msg{padding:28px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:12px}
+.msg.err{color:#ff7b7b;border-color:#ff7b7b55}
+form{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;max-width:420px;margin:24px auto;display:grid;gap:10px}
+form h2{margin:0 0 4px;font-size:17px}
+label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+input{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+form .go{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px;font-weight:600;cursor:pointer}
+form .note{font-size:12px;color:var(--muted);margin:0}
+footer{margin-top:14px;color:var(--muted);font-size:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="w">
+  <header>
+    <h1><span class="dot"></span>Recently added</h1>
+    <div class="tabs" id="tabs" hidden>
+      <button data-f="" aria-pressed="true">All</button>
+      <button data-f="Movie">Movies</button>
+      <button data-f="Episode">Shows</button>
+      <button data-f="Audio">Music</button>
+    </div>
+  </header>
+
+  <form id="login" hidden>
+    <h2>Connect to Jellyfin</h2>
+    <label>Server address<input id="server" type="url" required placeholder="https://example.com/jellyfin/"></label>
+    <label>Username<input id="user" required autocomplete="username"></label>
+    <label>Password<input id="pass" type="password" autocomplete="current-password"></label>
+    <button class="go" type="submit">Sign in</button>
+    <p class="note">Your password is only sent to your Jellyfin server. The widget keeps the session token in this browser, not the password.</p>
+    <p class="note msg err" id="loginErr" hidden></p>
+  </form>
+
+  <div id="out"></div>
+
+  <footer id="foot" hidden>
+    <span id="stamp"></span>
+    <button class="ghost" id="refresh">Refresh</button>
+    <button class="ghost" id="logout">Sign out</button>
+  </footer>
+</div>
+
+<script>
+// Defaults for this server; can also be overridden with ?server=...&limit=...
+const DEFAULT_SERVER = "";   // e.g. "https://example.com/jellyfin/"
+const DEFAULT_USER = "";
+const KEY = "jf-recent-widget";
+const qs = new URLSearchParams(location.search);
+const LIMIT = Math.min(+qs.get("limit") || 24, 60);
+const REFRESH_MS = 5 * 60 * 1000;
+
+const $ = id => document.getElementById(id);
+let cfg = JSON.parse(localStorage.getItem(KEY) || "null");
+let filter = "";
+let timer;
+
+function deviceId() {
+  let d = localStorage.getItem(KEY + "-dev");
+  if (!d) { d = crypto.randomUUID(); localStorage.setItem(KEY + "-dev", d); }
+  return d;
+}
+function authHeader(token) {
+  let h = `MediaBrowser Client="Recently Added Widget", Device="Browser", DeviceId="${deviceId()}", Version="1.0.0"`;
+  if (token) h += `, Token="${token}"`;
+  return h;
+}
+const base = s => s.trim().replace(/\/+$/, "");
+
+async function api(path, opts = {}) {
+  const r = await fetch(cfg.server + path, {
+    ...opts,
+    headers: { "Authorization": authHeader(cfg.token), "Content-Type": "application/json", ...(opts.headers || {}) }
+  });
+  if (r.status === 401) { signOut("Your session expired. Please sign in again."); throw new Error("unauthorised"); }
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+  return r.json();
+}
+
+async function signIn(server, user, pass) {
+  const r = await fetch(server + "/Users/AuthenticateByName", {
+    method: "POST",
+    headers: { "Authorization": authHeader(), "Content-Type": "application/json" },
+    body: JSON.stringify({ Username: user, Pw: pass })
+  });
+  if (r.status === 401) throw new Error("Wrong username or password.");
+  if (!r.ok) throw new Error(`Server replied ${r.status} ${r.statusText}`);
+  const j = await r.json();
+  cfg = { server, user, token: j.AccessToken, userId: j.User.Id, serverId: j.ServerId };
+  localStorage.setItem(KEY, JSON.stringify(cfg));
+}
+
+function signOut(msg) {
+  if (cfg?.token) fetch(cfg.server + "/Sessions/Logout", { method: "POST", headers: { Authorization: authHeader(cfg.token) } }).catch(() => {});
+  const keep = cfg || {};
+  cfg = null; localStorage.removeItem(KEY); clearInterval(timer);
+  showLogin(keep.server, keep.user, msg);
+}
+
+function showLogin(server, user, err) {
+  $("tabs").hidden = $("foot").hidden = true; $("out").innerHTML = "";
+  $("login").hidden = false;
+  $("server").value = qs.get("server") || server || DEFAULT_SERVER;
+  $("user").value = user || DEFAULT_USER;
+  $("pass").value = "";
+  $("loginErr").hidden = !err; $("loginErr").textContent = err || "";
+  ($("user").value ? $("pass") : $("user")).focus();
+}
+
+function ago(iso) {
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  const d = Math.round(s / 86400);
+  return d === 1 ? "yesterday" : d < 30 ? `${d} days ago` : new Date(iso).toLocaleDateString();
+}
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pad = n => String(n).padStart(2, "0");
+
+function card(it) {
+  let title = it.Name, sub = it.ProductionYear || "", imgId = it.Id, tag = it.ImageTags?.Primary, shape = "";
+  let badge = "";
+  switch (it.Type) {
+    case "Episode":
+      title = it.SeriesName;
+      sub = `S${pad(it.ParentIndexNumber ?? 0)}E${pad(it.IndexNumber ?? 0)} · ${it.Name}`;
+      if (it.SeriesPrimaryImageTag) { imgId = it.SeriesId; tag = it.SeriesPrimaryImageTag; }
+      break;
+    case "Series": case "Season":
+      if (it.ChildCount > 1) badge = `${it.ChildCount} new`;
+      sub = it.ChildCount > 1 ? `${it.ChildCount} new episodes` : (it.ProductionYear || "TV");
+      break;
+    case "MusicAlbum": case "Audio":
+      shape = "sq"; sub = it.AlbumArtist || (it.Artists || []).join(", ");
+      if (it.Type === "Audio" && it.AlbumId && it.AlbumPrimaryImageTag) { imgId = it.AlbumId; tag = it.AlbumPrimaryImageTag; }
+      break;
+    default:
+      if (it.PrimaryImageAspectRatio > 1.2) shape = "wide";
+  }
+  const img = tag
+    ? `<img loading="lazy" alt="" src="${cfg.server}/Items/${imgId}/Images/Primary?fillHeight=360&quality=85&tag=${tag}">`
+    : `<div class="ph">${esc(title)}</div>`;
+  const href = `${cfg.server}/web/#/details?id=${it.Id}&serverId=${cfg.serverId || it.ServerId}`;
+  return `<a class="it ${shape}" href="${href}" target="_blank" rel="noopener" title="${esc(title)}${sub ? " — " + esc(sub) : ""}">
+    <div class="pic">${img}${badge ? `<span class="badge">${badge}</span>` : ""}</div>
+    <div class="t">${esc(title)}</div>
+    <div class="s">${esc(sub)}${it.DateCreated ? ` · ${ago(it.DateCreated)}` : ""}</div>
+  </a>`;
+}
+
+async function load() {
+  $("login").hidden = true; $("tabs").hidden = $("foot").hidden = false;
+  const p = new URLSearchParams({
+    userId: cfg.userId, Limit: LIMIT, GroupItems: "true", EnableImages: "true",
+    Fields: "DateCreated,PrimaryImageAspectRatio,ProductionYear,ChildCount",
+    ImageTypeLimit: "1", EnableImageTypes: "Primary"
+  });
+  if (filter) p.set("IncludeItemTypes", filter);
+  if (!$("out").children.length) $("out").innerHTML = `<div class="msg">Loading…</div>`;
+  try {
+    let items;
+    try { items = await api(`/Items/Latest?${p}`); }                         // Jellyfin 10.9+
+    catch (e) { if (!/^404/.test(e.message)) throw e;
+                p.delete("userId"); items = await api(`/Users/${cfg.userId}/Items/Latest?${p}`); } // older servers
+    $("out").innerHTML = items.length
+      ? `<div class="row">${items.map(card).join("")}</div>`
+      : `<div class="msg">Nothing new here yet.</div>`;
+    $("stamp").textContent = `Signed in as ${cfg.user} · updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  } catch (e) {
+    if (e.message === "unauthorised") return;
+    $("out").innerHTML = `<div class="msg err">Couldn't reach Jellyfin (${esc(e.message)}).<br>Check the server is online and that this page can reach ${esc(cfg.server)}.</div>`;
+  }
+}
+
+$("login").addEventListener("submit", async e => {
+  e.preventDefault();
+  const btn = e.submitter; btn.disabled = true; btn.textContent = "Signing in…";
+  try {
+    await signIn(base($("server").value), $("user").value.trim(), $("pass").value);
+    $("pass").value = "";
+    start();
+  } catch (err) {
+    $("loginErr").hidden = false;
+    $("loginErr").textContent = err instanceof TypeError
+      ? "Couldn't reach the server. Check the address (and that it's https if this page is on https)."
+      : err.message;
+  } finally { btn.disabled = false; btn.textContent = "Sign in"; }
+});
+$("tabs").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  filter = b.dataset.f;
+  for (const x of $("tabs").children) x.setAttribute("aria-pressed", x === b);
+  $("out").innerHTML = ""; load();
+});
+$("refresh").onclick = load;
+$("logout").onclick = () => signOut();
+
+function start() { clearInterval(timer); load(); timer = setInterval(load, REFRESH_MS); }
+cfg?.token ? start() : showLogin();
+</script>
+</body>
+</html>
